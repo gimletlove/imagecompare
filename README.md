@@ -26,13 +26,14 @@ Runs on Linux and Windows.
 |---|---|
 | `o` | Open images |
 | `f` | Toggle best fit / 100% zoom |
-| `v` | Toggle stacked view |
+| `v` / `Enter` | Toggle stacked view |
 | `Left` / `Right` | Switch the active image |
-| `Enter` | Focus the active image |
 | `h` | Toggle relative sync for different resolutions |
 | `l` | Toggle synchronization lock for the active image |
-| `r` | Toggle color-profile / raw rendering |
+| `r` | Toggle color profiles |
+| `F5` | Reload the images from disk |
 | `b` | Build heatmap |
+| `Ctrl+C` | Copy the active image's path |
 | `Ctrl+W` | Close active image |
 | `Ctrl+Left` / `Ctrl+Right` | Move image left / right |
 

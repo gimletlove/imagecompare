@@ -8,22 +8,21 @@ Item {
     property var model
     property var controller
     property var startup_options
+    // Stacked view: shows only the active image or heatmap.
     property bool overlay_mode_enabled: false
-    property int active_overlay_source_index: 0
     property string active_entry_id: ""
-    property string focused_entry_id: ""
     property alias match_zoom_enabled: interaction_controller.match_zoom_enabled
     readonly property string zoom_readout: active_zoom_readout()
     readonly property int pane_count: pane_repeater.count
-    readonly property int overlay_source_pane_count: source_panes().length
+    readonly property int source_pane_count: source_panes().length
     readonly property int unlocked_pane_count: interaction_controller.unlocked_panes().length
     readonly property bool can_best_fit_action: pane_count > 0
-    readonly property bool can_overlay_action: overlay_source_pane_count > 1
+    readonly property bool can_overlay_action: pane_count > 1
     readonly property bool unlocked_pane_images_same_resolution: unlocked_panes_share_resolution()
     readonly property bool can_match_zoom_action: unlocked_pane_count > 1 && !unlocked_pane_images_same_resolution
-    readonly property int layout_pane_count: effective_pane_count()
-    readonly property int column_count: layout_pane_count <= 1 ? 1 : (layout_pane_count === 3 ? 3 : Math.ceil(Math.sqrt(layout_pane_count)))
-    readonly property int row_count: layout_pane_count === 0 ? 1 : Math.ceil(layout_pane_count / column_count)
+    // Two or three images are always side by side, which makes them easier to compare.
+    readonly property int column_count: overlay_mode_enabled ? 1 : pane_count === 3 ? 3 : Math.max(1, Math.ceil(Math.sqrt(pane_count)))
+    readonly property int row_count: overlay_mode_enabled ? 1 : Math.max(1, Math.ceil(pane_count / column_count))
 
     function source_panes() {
         return interaction_controller.panes().filter(pane => pane.is_source);
@@ -41,103 +40,20 @@ Item {
         return Math.round(zoom * 100.0) + "%";
     }
 
-    function effective_pane_count(): int {
-        if (focused_entry_id.length > 0) {
-            return pane_count > 0 ? 1 : 0;
-        }
-        if (!overlay_mode_enabled || overlay_source_pane_count <= 1) {
-            return pane_count;
-        }
-        return pane_count - overlay_source_pane_count + 1;
-    }
-
-    function source_ordinal_for_entry_id(entry_id: string): int {
-        return source_panes().findIndex(pane => pane.entry_id === entry_id);
-    }
-
-    function source_entry_id_for_ordinal(target_ordinal: int): string {
-        const pane = source_panes()[target_ordinal];
-        return pane ? pane.entry_id : "";
-    }
-
     function pane_for_entry_id(entry_id: string): var {
         return interaction_controller.panes().find(pane => pane.entry_id === entry_id) || null;
     }
 
-    function validate_active_entry(): void {
-        if (focused_entry_id.length > 0 && !pane_for_entry_id(focused_entry_id)) {
-            focused_entry_id = "";
-        }
-        if (active_entry_id.length > 0 && pane_for_entry_id(active_entry_id)) {
-            return;
-        }
-
-        const next_pane = interaction_controller.first_visible_pane();
-        active_entry_id = next_pane ? next_pane.entry_id : "";
-    }
-
-    function activate_entry(entry_id: string): void {
-        const pane = pane_for_entry_id(entry_id);
-        if (!pane) {
-            return;
-        }
-
-        active_entry_id = entry_id;
-        if (overlay_mode_enabled && pane.is_source) {
-            active_overlay_source_index = source_ordinal_for_entry_id(entry_id);
-        }
-    }
-
-    function is_pane_visible_in_layout(source_pane: bool, entry_id: string): bool {
-        if (focused_entry_id.length > 0) {
-            return entry_id === focused_entry_id;
-        }
-        if (!overlay_mode_enabled || !source_pane || overlay_source_pane_count <= 1) {
-            return true;
-        }
-        return source_ordinal_for_entry_id(entry_id) === active_overlay_source_index;
-    }
-
-    function normalize_overlay_selection(): void {
-        const source_count = Math.max(1, overlay_source_pane_count);
-        active_overlay_source_index = ((active_overlay_source_index % source_count) + source_count) % source_count;
-    }
-
-    function toggle_overlay_mode(): void {
-        overlay_mode_enabled = !overlay_mode_enabled;
-        if (overlay_mode_enabled) {
-            const active_pane = pane_for_entry_id(active_entry_id);
-            if (active_pane && active_pane.is_source) {
-                active_overlay_source_index = source_ordinal_for_entry_id(active_entry_id);
-            } else {
-                active_entry_id = source_entry_id_for_ordinal(active_overlay_source_index);
-            }
-        }
-    }
-
-    function cycle_overlay_pane(step: int): void {
-        active_overlay_source_index += step;
-        normalize_overlay_selection();
-        active_entry_id = source_entry_id_for_ordinal(active_overlay_source_index);
-    }
-
-    // Left/Right: switch the active image, or the shown image in stacked view.
     function step_image(step: int): void {
-        if (overlay_mode_enabled) {
-            cycle_overlay_pane(step);
-            return;
-        }
-        validate_active_entry();
         const panes = interaction_controller.panes();
         const index = panes.findIndex(pane => pane.entry_id === active_entry_id);
-        if (index < 0) {
-            return;
+        if (index >= 0) {
+            active_entry_id = panes[(index + step + panes.length) % panes.length].entry_id;
         }
-        activate_entry(panes[(index + step + panes.length) % panes.length].entry_id);
     }
 
-    function sync_current_view_now(): void {
-        interaction_controller.sync_current_view_now();
+    function toggle_match_zoom(): void {
+        interaction_controller.toggle_match_zoom(pane_for_entry_id(active_entry_id));
     }
 
     function toggle_entry_lock(entry_id: string): void {
@@ -152,32 +68,38 @@ Item {
             return;
         }
 
-        interaction_controller.rejoin_pane(pane, interaction_controller.active_sync_pane(pane));
+        // With every other image locked, there is no view to follow.
+        const keep_view = unlocked_pane_count === 0 && !pane.local_best_fit_active;
         pane.synchronization_locked = false;
         pane.local_best_fit_active = false;
+        if (keep_view) {
+            interaction_controller.share_view(pane);
+        } else {
+            interaction_controller.apply_shared_view(pane);
+        }
     }
 
     function toggle_lock_active_pane(): void {
-        validate_active_entry();
         toggle_entry_lock(active_entry_id);
     }
 
     function remove_entry(entry_id: string): void {
-        if (!entry_id) {
+        const pane = pane_for_entry_id(entry_id);
+        if (!pane) {
             return;
         }
-        const removed = root.controller.remove_workspace_entry_by_id(String(entry_id));
-        if (removed && active_entry_id === entry_id) {
-            active_entry_id = "";
+
+        if (active_entry_id === entry_id) {
+            // Closing an image also closes the heatmap, so only another image can become active.
+            const candidates = pane.is_source ? source_panes() : interaction_controller.panes();
+            const index = candidates.indexOf(pane);
+            const neighbor = candidates[index + 1] || candidates[index - 1];
+            active_entry_id = neighbor ? neighbor.entry_id : "";
         }
-        if (removed && focused_entry_id === entry_id) {
-            focused_entry_id = "";
-        }
-        Qt.callLater(validate_active_entry);
+        root.controller.remove_workspace_entry_by_id(entry_id);
     }
 
     function remove_active_entry(): void {
-        validate_active_entry();
         remove_entry(active_entry_id);
     }
 
@@ -187,35 +109,21 @@ Item {
         }
         if (root.controller.move_workspace_entry_by_id(String(entry_id), direction)) {
             active_entry_id = String(entry_id);
-            Qt.callLater(validate_active_entry);
         }
     }
 
     function move_active_pane(direction: int): void {
-        validate_active_entry();
         move_entry(active_entry_id, direction);
     }
 
     function copy_active_path(): void {
-        validate_active_entry();
         const pane = pane_for_entry_id(active_entry_id);
         if (pane && pane.is_source) {
-            root.controller.copy_path_to_clipboard(pane.source_path);
+            root.controller.copy_path_to_clipboard(pane.visible_path);
         }
     }
 
-    function toggle_focus_active_pane(): void {
-        validate_active_entry();
-        focused_entry_id = focused_entry_id === active_entry_id ? "" : active_entry_id;
-    }
-
-    function clear_focus(): void {
-        focused_entry_id = "";
-        validate_active_entry();
-    }
-
     function toggle_zoom_fit(): void {
-        validate_active_entry();
         interaction_controller.toggle_zoom_fit(pane_for_entry_id(active_entry_id));
     }
 
@@ -223,44 +131,35 @@ Item {
         if (startup_options.zoom_percent <= 0 || pane_count === 0) {
             return;
         }
-        validate_active_entry();
         interaction_controller.set_zoom(pane_for_entry_id(active_entry_id), startup_options.zoom_percent / 100.0);
     }
 
-    // Runs after the images exist: stack mode switches itself off while there are fewer than two.
+    // Runs after the images exist: stacked view switches itself off while there are fewer than two.
     Component.onCompleted: {
         match_zoom_enabled = !startup_options.absolute_sync;
-        if (startup_options.stack && source_panes().length > 1) {
-            toggle_overlay_mode();
-        }
+        overlay_mode_enabled = startup_options.stack && can_overlay_action;
         Qt.callLater(apply_startup_zoom);
     }
 
     onPane_countChanged: {
-        if (pane_count > 0) {
-            interaction_controller.shared_best_fit_active = true;
-            Qt.callLater(interaction_controller.refresh_best_fit);
-        }
-        Qt.callLater(validate_active_entry);
-    }
-    onOverlay_source_pane_countChanged: {
-        if (overlay_mode_enabled && overlay_source_pane_count <= 1) {
+        if (pane_count < 2) {
             overlay_mode_enabled = false;
         }
-        const active_ordinal = source_ordinal_for_entry_id(active_entry_id);
-        if (active_ordinal >= 0) {
-            active_overlay_source_index = active_ordinal;
+        if (!pane_for_entry_id(active_entry_id)) {
+            const first_pane = interaction_controller.panes()[0];
+            active_entry_id = first_pane ? first_pane.entry_id : "";
         }
-        normalize_overlay_selection();
+        Qt.callLater(interaction_controller.sync_current_view_now);
     }
-    onCan_match_zoom_actionChanged: {
-        if (can_match_zoom_action && match_zoom_enabled) {
-            Qt.callLater(sync_current_view_now);
+    onUnlocked_pane_countChanged: {
+        // With every image locked, a new heatmap has no view to follow.
+        if (unlocked_pane_count === 0) {
+            interaction_controller.shared_best_fit_active = true;
         }
     }
-    onOverlay_mode_enabledChanged: {
-        normalize_overlay_selection()
-        Qt.callLater(validate_active_entry)
+    onSource_pane_countChanged: {
+        // Opening or closing an image starts over at best fit. A heatmap opening or closing keeps the view.
+        interaction_controller.shared_best_fit_active = true;
     }
 
     PaneGridInteractionController {
@@ -283,44 +182,53 @@ Item {
             model: root.model
 
             delegate: ComparisonPaneItem {
+                id: pane_item
                 required property var model
 
                 title: model.title
                 subtitle: model.subtitle
                 entry_id: model.entryId
                 source_path: model.sourcePath
+                visible_path: model.visiblePath
+                image_pixel_size: model.pixelSize
                 input_image: model.heatmapImage
                 is_source: model.isSource
                 apply_color_profile: root.controller.workspace.apply_color_profile
                 active: root.active_entry_id === entry_id
-                focused: root.focused_entry_id === entry_id
                 can_move: !root.overlay_mode_enabled
-                stack_entries: root.overlay_mode_enabled && is_source && root.focused_entry_id.length === 0
-                    && root.is_pane_visible_in_layout(is_source, entry_id) ? root.model : null
-                visible: root.is_pane_visible_in_layout(is_source, entry_id)
+                stack_entries: root.overlay_mode_enabled && active ? root.model : null
+                visible: !root.overlay_mode_enabled || active
                 width: (pane_grid.width - (pane_grid.columns - 1) * pane_grid.spacing) / pane_grid.columns
                 height: (pane_grid.height - (root.row_count - 1) * pane_grid.spacing) / root.row_count
                 clip: true
+                Connections {
+                    target: root.model
+                    function onReload_requested() {
+                        pane_item.image_item.reload();
+                    }
+                }
+                Component.onCompleted: {
+                    if (is_source || !root.overlay_mode_enabled) {
+                        return;
+                    }
+                    // In stacked view, show a new heatmap right away, at the zoom and position of the other images.
+                    interaction_controller.apply_shared_view(pane_item);
+                    root.active_entry_id = entry_id;
+                }
                 onRemove_requested: entry_id => root.remove_entry(entry_id)
                 onSnapshot_changed: (entry_id, image) => root.model.set_source_image(entry_id, image)
-                onActivate_requested: entry_id => root.activate_entry(entry_id)
+                onLoad_failed: message => {
+                    root.controller.report_error(message);
+                    root.remove_entry(entry_id);
+                }
+                onActivate_requested: entry_id => root.active_entry_id = entry_id
                 onCopy_path_requested: path => root.controller.copy_path_to_clipboard(path)
                 onOpen_folder_requested: path => root.controller.open_containing_folder(path)
                 onMove_requested: (entry_id, direction) => root.move_entry(entry_id, direction)
                 onExport_heatmap_requested: entry_id => root.controller.export_heatmap_by_id(entry_id)
-                onFocus_toggle_requested: entry_id => {
-                    root.activate_entry(entry_id);
-                    root.toggle_focus_active_pane();
-                }
                 onSynchronization_lock_toggle_requested: entry_id => root.toggle_entry_lock(entry_id)
-                // Covers window resizes, layout changes and display scale changes.
-                onViewport_changed: interaction_controller.refresh_best_fit()
-                onView_changed: (pane, zoom_factor, image_center) => {
-                    if (pane.synchronization_locked && !interaction_controller.syncing_view_state) {
-                        pane.local_best_fit_active = false;
-                    }
-                    interaction_controller.update_shared_from_pane(pane, zoom_factor, image_center)
-                }
+                onViewport_changed: interaction_controller.sync_current_view_now()
+                onView_changed: pane => interaction_controller.share_view(pane)
             }
         }
     }

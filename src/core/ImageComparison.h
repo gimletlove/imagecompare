@@ -8,6 +8,7 @@
 struct ComparisonResult {
     QImage heatmap;
     double ssim = 0.0;
+    QString error;
 };
 
 class ImageComparison : public QObject {

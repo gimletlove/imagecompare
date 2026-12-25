@@ -13,7 +13,9 @@ struct WorkspaceEntry {
 
     QUuid entry_id;
     QString source_path;
-    QImage source_image;
+    QString visible_path;  // The real path, where Flatpak opens the image through another one
+    QSize pixel_size;
+    QImage source_image;  // Null while decoding
     QImage heatmap;
     QString title;
     QString subtitle;
@@ -22,17 +24,22 @@ struct WorkspaceEntry {
 class WorkspaceModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(bool apply_color_profile READ apply_color_profile NOTIFY apply_color_profile_changed)
-    Q_PROPERTY(bool can_build_heatmap READ can_build_heatmap NOTIFY can_build_heatmap_changed)
+    Q_PROPERTY(bool decoding READ decoding NOTIFY images_changed)
+    Q_PROPERTY(bool can_build_heatmap READ can_build_heatmap NOTIFY images_changed)
 
    public:
     enum Role {
         EntryIdRole = Qt::UserRole + 1,
         SourcePathRole,
+        VisiblePathRole,
+        PixelSizeRole,
         HeatmapRole,
         TitleRole,
         SubtitleRole,
         IsSourceRole,
     };
+
+    static constexpr int k_max_entries = 12;
 
     explicit WorkspaceModel(QObject* parent = nullptr);
 
@@ -40,24 +47,28 @@ class WorkspaceModel : public QAbstractListModel {
     [[nodiscard]] QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
 
-    [[nodiscard]] QUuid add_source(const QString& path, const QSize& pixel_size);
-    void add_heatmap(QImage heatmap, QString subtitle);
+    void add_source(const QString& path, const QString& visible_path, const QSize& pixel_size);
+    void add_heatmap(const QImage& heatmap, const QString& subtitle);
     [[nodiscard]] int entry_count() const noexcept { return static_cast<int>(m_entries.size()); }
     [[nodiscard]] WorkspaceEntry entry_at(int index) const;
     [[nodiscard]] bool remove_entry(const QUuid& entry_id);
-    bool remove_heatmap();
+    void remove_heatmap();
     [[nodiscard]] bool move_entry(const QUuid& entry_id, int direction);
     [[nodiscard]] bool apply_color_profile() const noexcept { return m_apply_color_profile; }
-    [[nodiscard]] bool can_build_heatmap() const noexcept;
+    [[nodiscard]] bool decoding() const;
+    [[nodiscard]] bool can_build_heatmap() const;
     void toggle_color_profile();
-    Q_INVOKABLE void set_source_image(const QString& entry_id, QImage image);
+    void reload_images();
+    Q_INVOKABLE void set_source_image(const QString& entry_id, const QImage& image);
 
    Q_SIGNALS:
     void apply_color_profile_changed();
-    void can_build_heatmap_changed();
+    void images_changed();
+    void reload_requested();
 
    private:
-    static constexpr int k_max_entries = 12;
+    void append_entry(WorkspaceEntry entry);
+    void update_titles();
 
     QVector<WorkspaceEntry> m_entries;
     bool m_apply_color_profile = true;

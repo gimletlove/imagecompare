@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(image_compare VERSION 1.4.3 LANGUAGES CXX)
+project(image_compare VERSION 1.5.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -33,7 +33,6 @@ add_executable(imagecompare
     src/core/ImageComparison.cpp
     src/app/ApplicationController.cpp
 )
-target_compile_options(imagecompare PRIVATE $<$<PLATFORM_ID:Linux>:-fPIC>)
 target_compile_definitions(imagecompare PRIVATE IMAGECOMPARE_VERSION="${PROJECT_VERSION}")
 if(WIN32)
     configure_file(packaging/windows/imagecompare.rc.in imagecompare.rc @ONLY)
@@ -122,7 +121,7 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "graphics")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
     "qml6-module-qtqml-workerscript, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-window"
 )
-set(CPACK_DEBIAN_PACKAGE_SUGGESTS
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS
     "qt6-svg-plugins, qt6-image-formats-plugins, kimageformat6-plugins"
 )
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
@@ -131,8 +130,9 @@ set(CPACK_RPM_PACKAGE_LICENSE "GPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Graphics")
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)
-set(CPACK_RPM_PACKAGE_SUGGESTS
-    "qt6-qtsvg, qt6-qtimageformats, kf6-kimageformats"
+# CPACK_RPM_PACKAGE_RECOMMENDS needs CMake 4.1, and Fedora 43 has 3.31.
+set(CPACK_RPM_SPEC_MORE_DEFINE
+    "Recommends: qt6-qtsvg, qt6-qtimageformats, kf6-kimageformats"
 )
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 include(CPack)

@@ -5,7 +5,6 @@
 #include <QImageIOHandler>
 #include <QImageReader>
 #include <stdexcept>
-#include <utility>
 
 namespace {
     void configure_reader(QImageReader& reader) {
@@ -35,12 +34,12 @@ QSize probe_image_size(const QString& path) {
     QImageReader reader(path);
     configure_reader(reader);
     if (!reader.canRead()) {
-        fail(QStringLiteral("probe"), path, reader_error(reader));
+        fail(QStringLiteral("read"), path, reader_error(reader));
     }
 
     QSize size = reader.size();
     if (!size.isValid() || size.isEmpty()) {
-        fail(QStringLiteral("probe"), path, reader_error(reader));
+        fail(QStringLiteral("read"), path, reader_error(reader));
     }
     if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) {
         size.transpose();
@@ -54,23 +53,25 @@ QImage decode_image(const QString& path, bool apply_color_profile) {
     QImageReader reader(path);
     configure_reader(reader);
     if (!reader.canRead()) {
-        fail(QStringLiteral("decode"), path, reader_error(reader));
+        fail(QStringLiteral("read"), path, reader_error(reader));
     }
 
     QImage image = reader.read();
     if (image.isNull()) {
-        fail(QStringLiteral("decode"), path, reader_error(reader));
+        fail(QStringLiteral("read"), path, reader_error(reader));
     }
 
-    const QColorSpace source_color_space = image.colorSpace();
-    if (apply_color_profile && source_color_space.isValid()) {
-        QImage converted = image.convertedToColorSpace(QColorSpace::SRgb);
-        if (converted.isNull()) {
-            fail(QStringLiteral("convert color profile for"), path, QStringLiteral("conversion to sRGB failed"));
-        }
-        image = std::move(converted);
-    } else {
-        image.setColorSpace(QColorSpace::SRgb);
+    if (apply_color_profile) {
+        image.convertToColorSpace(QColorSpace::SRgb);
+    }
+    // Round 16-bit colors before premultiplying, so an image and its 8-bit copy give a black heatmap.
+    const bool has_alpha = image.hasAlphaChannel();
+    image.convertTo(has_alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    if (has_alpha) {
+        image.convertTo(QImage::Format_ARGB32_Premultiplied);
+    }
+    if (image.isNull()) {
+        fail(QStringLiteral("convert"), path, QStringLiteral("not enough memory"));
     }
     return image;
 }

@@ -27,7 +27,6 @@ namespace {
     // Stored as ~/.config/<app id>.conf. Without an organization, QSettings would add an "Unknown Organization" folder.
     QSettings app_settings() { return QSettings(QCoreApplication::applicationName(), QString()); }
 
-    // Shows the window at its last windowed size and maximized state, and saves both on quit.
     void show_with_saved_geometry(QQuickWindow* window) {
         QSettings settings = app_settings();
         if (const QSize saved = settings.value(QStringLiteral("window/size")).toSize(); !saved.isEmpty()) {
@@ -141,8 +140,9 @@ int main(int argc, char* argv[]) {
     if (engine.rootObjects().isEmpty()) {
         return -1;
     }
-    engine.rootObjects().constFirst()->installEventFilter(&controller);
-    show_with_saved_geometry(qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst()));
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+    controller.set_window(window);
+    show_with_saved_geometry(window);
 
     return app.exec();
 }

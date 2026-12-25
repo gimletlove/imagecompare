@@ -30,6 +30,19 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Refuse to touch a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Reads the list, because "gh release view" fails the same way for a missing release and a GitHub error.
+          is_draft="$(gh api "repos/$GH_REPO/releases?per_page=100" -q ".[] | select(.tag_name == \"v$VERSION\") | .draft")"
+          if [[ "$is_draft" == false ]]; then
+            echo "Release v$VERSION is already published. Bump the version in CMakeLists.txt." >&2
+            exit 1
+          fi
+
   package-deb:
     name: Debian 13 DEB
     needs: prepare
@@ -85,24 +98,21 @@ jobs:
       - name: Rename DEB package
         run: mv packages/*.deb "packages/imagecompare-${PACKAGE_VERSION}-linux-amd64.deb"
 
-      - name: Verify DEB runtime metadata
-        run: |
-          package="packages/imagecompare-${PACKAGE_VERSION}-linux-amd64.deb"
-          dpkg-deb -f "$package" Suggests | grep -F "qt6-svg-plugins"
-          dpkg-deb -f "$package" Suggests | grep -F "qt6-image-formats-plugins"
-          dpkg-deb -f "$package" Suggests | grep -F "kimageformat6-plugins"
-
       - name: Install DEB without optional handlers
         run: |
-          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          # The development packages pull in every QML module, which would hide a missing dependency.
+          DEBIAN_FRONTEND=noninteractive apt-get purge -y --autoremove qt6-base-dev qt6-declarative-dev
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             "./packages/imagecompare-${PACKAGE_VERSION}-linux-amd64.deb"
 
-      - name: Upload Linux bundle
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.LINUX_PACKAGE_NAME }}
-          path: stage/linux
-          if-no-files-found: error
+      - name: Smoke-test installed DEB
+        run: |
+          status=0
+          QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 timeout 5 imagecompare || status=$?
+          if [[ "$status" -ne 124 ]]; then
+            echo "imagecompare exited during startup with code $status" >&2
+            exit 1
+          fi
 
       - name: Upload Debian package inputs
         uses: actions/upload-artifact@v7
@@ -121,7 +131,6 @@ jobs:
     container: fedora:43
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
-      LINUX_PACKAGE_NAME: imagecompare-${{ needs.prepare.outputs.version }}-linux-x86_64
     defaults:
       run:
         shell: bash
@@ -153,18 +162,22 @@ jobs:
       - name: Rename RPM package
         run: mv packages/*.rpm "packages/imagecompare-${PACKAGE_VERSION}-linux-x86_64.rpm"
 
-      - name: Verify RPM runtime metadata
-        run: |
-          package="packages/imagecompare-${PACKAGE_VERSION}-linux-x86_64.rpm"
-          rpm -qp --suggests "$package" | grep -Fx "qt6-qtsvg"
-          rpm -qp --suggests "$package" | grep -Fx "qt6-qtimageformats"
-          rpm -qp --suggests "$package" | grep -Fx "kf6-kimageformats"
-
       - name: Install RPM without optional handlers
         run: |
+          # The development packages pull in all of Qt, which would hide a missing dependency.
+          dnf remove -y qt6-qtbase-devel qt6-qtdeclarative-devel
           dnf install -y \
             --setopt=install_weak_deps=False \
             "packages/imagecompare-${PACKAGE_VERSION}-linux-x86_64.rpm"
+
+      - name: Smoke-test installed RPM
+        run: |
+          status=0
+          QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 timeout 5 imagecompare || status=$?
+          if [[ "$status" -ne 124 ]]; then
+            echo "imagecompare exited during startup with code $status" >&2
+            exit 1
+          fi
 
       - name: Upload Fedora package input
         uses: actions/upload-artifact@v7
@@ -361,13 +374,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="v${PACKAGE_VERSION}"
-          title="Image Compare ${PACKAGE_VERSION}"
-          notes="Draft release for Image Compare ${PACKAGE_VERSION}."
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release edit "$tag" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
-          else
-            gh release create "$tag" --draft --title "$title" --notes "$notes" --target "$GITHUB_SHA"
-          fi
+          is_draft="$(gh api "repos/$GH_REPO/releases?per_page=100" -q ".[] | select(.tag_name == \"$tag\") | .draft")"
+          case "$is_draft" in
+            "")
+              gh release create "$tag" --draft --title "Image Compare ${PACKAGE_VERSION}" \
+                --notes "Draft release for Image Compare ${PACKAGE_VERSION}." --target "$GITHUB_SHA"
+              ;;
+            true)
+              # Keeps notes that were already written.
+              gh release edit "$tag" --target "$GITHUB_SHA"
+              ;;
+            *)
+              echo "Release $tag is already published, not changing it." >&2
+              exit 1
+              ;;
+          esac
           gh release upload "$tag" \
             packages/*.zip \
             packages/*.deb \

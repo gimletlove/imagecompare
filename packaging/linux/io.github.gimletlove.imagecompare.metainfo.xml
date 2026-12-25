@@ -40,6 +40,26 @@
   <url type="vcs-browser">https://github.com/gimletlove/imagecompare</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.5.0" date="2026-12-25">
+      <description>
+        <ul>
+          <li>Show a checkerboard behind transparent images, and count transparent areas as gray instead of black in heatmaps</li>
+          <li>Show images pixel for pixel at 100% zoom on scaled displays</li>
+          <li>Show the heatmap in stacked view too, which replaces the focused view (Enter now opens and closes stacked view)</li>
+          <li>Keep the zoom and position when a heatmap opens or closes, when the window is resized and when an image is unlocked</li>
+          <li>Reload the images from disk with F5</li>
+          <li>Replace the Faithful/Raw button with an on/off button for color profiles, and keep the images visible while switching</li>
+          <li>Show the folder of images that have the same file name, and the full path in the tooltip</li>
+          <li>Shorten long file names so that the image size and the end of the name stay visible</li>
+          <li>Build heatmaps faster, open HEIC images faster, and use less memory for 16-bit images</li>
+          <li>Show a message when opening an image, building a heatmap or exporting it fails</li>
+          <li>Start the open dialog in the folder of the last image, and show all files in it</li>
+          <li>Pressing F now returns to best fit when best fit is close to 100%</li>
+          <li>Fix the invisible close button and cut-off menus on Windows</li>
+          <li>Fix bugs and rare crashes</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.4.3" date="2026-11-08">
       <description>
         <ul>

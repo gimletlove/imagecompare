@@ -6,6 +6,7 @@ ApplicationWindow {
     id: window
     width: 1280
     height: 800
+    minimumWidth: workspace.implicitWidth
     title: "Image Compare " + Qt.application.version
 
     DropArea {
@@ -14,6 +15,7 @@ ApplicationWindow {
     }
 
     ComparisonWorkspace {
+        id: workspace
         anchors.fill: parent
         controller: application_controller
         startup_options: application_startup_options

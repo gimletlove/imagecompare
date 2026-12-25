@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Item {
     id: root
     focus: true
+    implicitWidth: layout.implicitWidth + 2 * layout.anchors.margins
     property var controller
     property var startup_options
     property string repository_url
@@ -35,8 +36,10 @@ Item {
     Action {
         id: color_mode_action
         shortcut: "R"
-        text: (root.controller.workspace.apply_color_profile ? "Faithful" : "Raw") + " (r)"
-        enabled: panes_grid.can_best_fit_action
+        text: "Color Profiles (r)"
+        enabled: panes_grid.can_best_fit_action && !root.controller.workspace.decoding
+        checkable: true
+        checked: root.controller.workspace.apply_color_profile
         onTriggered: root.controller.toggle_color_mode()
     }
 
@@ -55,7 +58,7 @@ Item {
         enabled: panes_grid.can_overlay_action
         checkable: true
         checked: panes_grid.overlay_mode_enabled
-        onTriggered: panes_grid.toggle_overlay_mode()
+        onTriggered: panes_grid.overlay_mode_enabled = !panes_grid.overlay_mode_enabled
     }
 
     Action {
@@ -65,10 +68,14 @@ Item {
         enabled: panes_grid.can_match_zoom_action
         checkable: true
         checked: panes_grid.can_match_zoom_action && panes_grid.match_zoom_enabled
-        onTriggered: {
-            panes_grid.match_zoom_enabled = !panes_grid.match_zoom_enabled
-            panes_grid.sync_current_view_now()
-        }
+        onTriggered: panes_grid.toggle_match_zoom()
+    }
+
+    // Same condition as R, because both decode every image again.
+    Shortcut {
+        sequences: [StandardKey.Refresh]
+        enabled: color_mode_action.enabled
+        onActivated: root.controller.reload_images()
     }
 
     Shortcut {
@@ -98,27 +105,26 @@ Item {
 
     Shortcut {
         sequences: ["Return", "Enter"]
-        onActivated: panes_grid.toggle_focus_active_pane()
+        onActivated: overlay_action.trigger()
     }
 
     Shortcut {
         sequence: "Escape"
-        onActivated: panes_grid.clear_focus()
+        onActivated: panes_grid.overlay_mode_enabled = false
     }
 
     Shortcut {
         sequence: "Right"
-        enabled: panes_grid.focused_entry_id.length === 0
         onActivated: panes_grid.step_image(1)
     }
 
     Shortcut {
         sequence: "Left"
-        enabled: panes_grid.focused_entry_id.length === 0
         onActivated: panes_grid.step_image(-1)
     }
 
     ColumnLayout {
+        id: layout
         anchors.fill: parent
         anchors.margins: 3
         spacing: 1
@@ -139,12 +145,12 @@ Item {
 
             ToolbarButton {
                 action: heatmap_action
-                tip: "Build a heatmap of the level of difference from two images"
+                tip: "Show where two images of the same size differ"
             }
 
             ToolbarButton {
                 action: color_mode_action
-                tip: "Faithful uses color profile metadata; Raw ignores color profile metadata"
+                tip: "Load the color profiles of the images"
             }
 
             ToolbarButton {

@@ -1,32 +1,54 @@
 #include "ui/ImageItem.h"
 
-#include <QDebug>
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
+#include <QSGTextureMaterial>
 #include <QThread>
 #include <QThreadPool>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 #include <exception>
-#include <utility>
 
 #include "core/ImageSource.h"
 
 namespace {
     constexpr double k_min_zoom_factor = 0.01;
-    constexpr double k_max_zoom_factor = 50.0;  // 5000%
+    constexpr double k_max_zoom_factor = 50.0;
 
     struct ImageTextureNode final : public QSGSimpleTextureNode {
         qint64 image_cache_key = 0;
+        QSGSimpleTextureNode* image = this;  // A child drawn over the checkerboard if the image has transparency.
     };
 
+    constexpr int k_checkerboard_square = 8;
+
+    QImage checkerboard_tile() {
+        QImage tile(2 * k_checkerboard_square, 2 * k_checkerboard_square, QImage::Format_RGB32);
+        for (int y = 0; y < tile.height(); ++y) {
+            for (int x = 0; x < tile.width(); ++x) {
+                const bool light = (x < k_checkerboard_square) == (y < k_checkerboard_square);
+                tile.setPixel(x, y, light ? 0xff999999 : 0xff666666);
+            }
+        }
+        return tile;
+    }
+
     struct DecodeThreadPool : QThreadPool {
-        DecodeThreadPool() { setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 1, 8)); }
+        DecodeThreadPool() {
+            setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 1, 8));
+            // Decoding uses Qt's own thread pool and fonts, so it can crash or hang once the application object is gone.
+            connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+                clear();
+                waitForDone();
+            });
+        }
     };
 
     QThreadPool& decode_thread_pool() {
@@ -40,78 +62,24 @@ ImageItem::ImageItem(QQuickItem* parent) : QQuickItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton);
 }
 
-QString ImageItem::source_path() const { return m_source_path; }
-
-QImage ImageItem::input_image() const { return m_input_image; }
-
-void ImageItem::clear_image() {
-    m_image = {};
-    Q_EMIT snapshot_changed();
-    update();
-}
-
-void ImageItem::set_source_path(QString path) {
-    if (path == m_source_path) {
-        return;
-    }
-    m_source_path = std::move(path);
-    ++m_load_generation;
-    if (isComponentComplete() && m_input_image.isNull()) {
-        load_effective_image();
-    }
-}
-
-void ImageItem::set_input_image(QImage image) {
-    if (image.cacheKey() == m_input_image.cacheKey()) {
-        return;
-    }
-    m_input_image = std::move(image);
-    ++m_load_generation;
-    if (isComponentComplete()) {
-        load_effective_image();
-    }
-}
-
-void ImageItem::set_apply_color_profile(bool apply) {
-    if (apply == m_apply_color_profile) {
-        return;
-    }
-
-    m_apply_color_profile = apply;
-    if (m_input_image.isNull() && !m_source_path.isEmpty() && m_pixel_size.isValid()) {
-        ++m_load_generation;
-        clear_image();
-        request_decode(m_load_generation, m_source_path, m_apply_color_profile);
+void ImageItem::reload() {
+    if (m_input_image.isNull()) {
+        request_decode();
     }
 }
 
 void ImageItem::componentComplete() {
     QQuickItem::componentComplete();
-    load_effective_image();
-}
-
-void ImageItem::load_effective_image() {
-    const QSize previous_pixel_size = m_pixel_size;
-    clear_image();
-    m_pixel_size = {};
-
-    if (!m_input_image.isNull()) {
-        m_image = m_input_image;
-        m_pixel_size = m_image.size();
-        Q_EMIT snapshot_changed();
-    } else if (!m_source_path.isEmpty()) {
-        try {
-            m_pixel_size = probe_image_size(m_source_path);
-            request_decode(m_load_generation, m_source_path, m_apply_color_profile);
-        } catch (const std::exception& ex) {
-            qWarning().noquote() << "Failed to load image" << m_source_path << ":" << ex.what();
-        }
+    // Pixel snapping depends on the position in the window, and images move without resizing when reordered.
+    if (QQuickItem* pane = parentItem()) {
+        connect(pane, &QQuickItem::xChanged, this, &QQuickItem::update);
+        connect(pane, &QQuickItem::yChanged, this, &QQuickItem::update);
     }
-
-    center_on(m_pixel_size.isValid() ? QPointF(m_pixel_size.width() / 2.0, m_pixel_size.height() / 2.0) : QPointF{});
-    Q_EMIT image_center_changed();
-    if (m_pixel_size != previous_pixel_size) {
-        Q_EMIT image_pixel_size_changed();
+    center_on(image_middle());
+    if (m_input_image.isNull()) {
+        request_decode();
+    } else {
+        m_image = m_input_image;
     }
 }
 
@@ -135,27 +103,36 @@ void ImageItem::itemChange(ItemChange change, const ItemChangeData& value) {
 
 void ImageItem::update_viewport_size() {
     center_on(m_image_center);
-    if (m_image_center.isNull() && m_pixel_size.isValid()) {
-        center_on(QPointF(m_pixel_size.width() / 2.0, m_pixel_size.height() / 2.0));
-        Q_EMIT image_center_changed();
-    }
     update();
     Q_EMIT viewport_changed();
 }
 
+QPointF ImageItem::image_middle() const { return QPointF(m_pixel_size.width(), m_pixel_size.height()) / 2.0; }
+
 QPointF ImageItem::viewport_center() const { return QPointF(width(), height()) * m_device_pixel_ratio / 2.0; }
 
-QPointF ImageItem::viewport_to_image_point(QPointF viewport_point) const {
+QPointF ImageItem::viewport_to_image_point(const QPointF& viewport_point) const {
     return m_image_center + (viewport_point - viewport_center()) / m_zoom_factor;
 }
 
-void ImageItem::apply_zoom(double value) {
-    if (std::isfinite(value)) {
-        m_zoom_factor = std::clamp(value, k_min_zoom_factor, k_max_zoom_factor);
+bool ImageItem::set_view(double zoom, QPointF center) {
+    const double previous_zoom = m_zoom_factor;
+    const QPointF previous_center = m_image_center;
+    // Relative sync computes 1 / fit * fit, which can end just below 1 and would turn on smoothing at 100%.
+    m_zoom_factor = qFuzzyCompare(zoom, 1.0) ? 1.0 : std::clamp(zoom, k_min_zoom_factor, k_max_zoom_factor);
+    center_on(center);
+    const bool zoom_changed = !qFuzzyCompare(previous_zoom, m_zoom_factor);
+    if (!zoom_changed && m_image_center == previous_center) {
+        return false;
     }
-    center_on(m_image_center);
+    update();
+    if (zoom_changed) {
+        Q_EMIT zoom_factor_changed();
+    }
+    return true;
 }
 
+// Keeps the image inside the viewport where it is larger, and centered where it is smaller.
 void ImageItem::center_on(QPointF image_point) {
     m_image_center = image_point;
     if (m_pixel_size.isEmpty()) {
@@ -168,84 +145,18 @@ void ImageItem::center_on(QPointF image_point) {
     m_image_center.setY(std::clamp(image_point.y(), min_y, std::max(min_y, m_pixel_size.height() - half_visible.y())));
 }
 
-double ImageItem::zoom_factor() const noexcept { return m_zoom_factor; }
+void ImageItem::set_zoom_factor(double value) { set_view(value, m_image_center); }
 
-void ImageItem::set_zoom_factor(double value) {
-    const double previous = m_zoom_factor;
-    apply_zoom(value);
-    if (qFuzzyCompare(previous, m_zoom_factor)) {
-        return;
-    }
-    update();
-    Q_EMIT zoom_factor_changed();
-}
+void ImageItem::set_image_center(const QPointF& center_point) { set_view(m_zoom_factor, center_point); }
 
-QPointF ImageItem::image_center() const noexcept { return m_image_center; }
+void ImageItem::set_best_fit() { set_view(best_fit_zoom(), image_middle()); }
 
-void ImageItem::set_image_center(const QPointF& center_point) {
-    const QPointF previous_center = m_image_center;
-    center_on(center_point);
-    if (m_image_center == previous_center) {
-        return;
-    }
-    update();
-    Q_EMIT image_center_changed();
-}
-
-QSize ImageItem::image_pixel_size() const noexcept { return m_pixel_size; }
-
-void ImageItem::zoom_at(const QPointF& viewport_point, double zoom_multiplier) {
-    const QPointF previous_center = m_image_center;
-    const double previous_zoom = m_zoom_factor;
-    const QPointF viewport_pixels = viewport_point * m_device_pixel_ratio;
-    const QPointF anchor = viewport_to_image_point(viewport_pixels);
-    apply_zoom(previous_zoom * zoom_multiplier);
-    center_on(anchor - (viewport_pixels - viewport_center()) / m_zoom_factor);
-    update();
-    if (m_image_center != previous_center) {
-        Q_EMIT image_center_changed();
-    }
-    if (!qFuzzyCompare(previous_zoom, m_zoom_factor)) {
-        Q_EMIT zoom_factor_changed();
-    }
-    if (m_image_center != previous_center || !qFuzzyCompare(previous_zoom, m_zoom_factor)) {
-        Q_EMIT user_view_changed();
-    }
-}
-
-void ImageItem::pan_by(const QPointF& viewport_delta) {
-    const QPointF previous_center = m_image_center;
-    center_on(m_image_center - viewport_delta * m_device_pixel_ratio / m_zoom_factor);
-    if (m_image_center == previous_center) {
-        return;
-    }
-    update();
-    Q_EMIT image_center_changed();
-    Q_EMIT user_view_changed();
-}
-
-void ImageItem::set_best_fit() {
-    const QPointF previous_center = m_image_center;
-    const double previous_zoom = m_zoom_factor;
-    apply_zoom(best_fit_zoom());
-    if (m_pixel_size.isValid()) {
-        center_on(QPointF(m_pixel_size.width() / 2.0, m_pixel_size.height() / 2.0));
-    }
-    update();
-    if (!qFuzzyCompare(previous_zoom, m_zoom_factor)) {
-        Q_EMIT zoom_factor_changed();
-    }
-    if (m_image_center != previous_center) {
-        Q_EMIT image_center_changed();
-    }
-}
-
-double ImageItem::best_fit_zoom() const noexcept {
+double ImageItem::best_fit_zoom(const QSizeF& image_size) const noexcept {
     const QPointF viewport = viewport_center() * 2.0;
-    if (viewport.x() <= 0.0 || viewport.y() <= 0.0 || m_pixel_size.isEmpty()) {
+    if (viewport.x() <= 0.0 || viewport.y() <= 0.0 || image_size.isEmpty()) {
         return 1.0;
     }
-    return std::clamp(std::min(viewport.x() / m_pixel_size.width(), viewport.y() / m_pixel_size.height()), k_min_zoom_factor,
+    return std::clamp(std::min(viewport.x() / image_size.width(), viewport.y() / image_size.height()), k_min_zoom_factor,
                       k_max_zoom_factor);
 }
 
@@ -271,17 +182,41 @@ QSGNode* ImageItem::updatePaintNode(QSGNode* old_node, UpdatePaintNodeData*) {
             return nullptr;
         }
 
-        node->setOwnsTexture(true);
-        node->setTexture(texture);
+        if (m_image.hasAlphaChannel()) {
+            node->image = new QSGSimpleTextureNode();
+            node->appendChildNode(node->image);
+            node->setOwnsTexture(true);
+            node->setTexture(window()->createTextureFromImage(checkerboard_tile()));
+            node->setFiltering(QSGTexture::Nearest);
+            // The materials overwrite the wrap mode of the texture itself.
+            for (QSGMaterial* material : {node->material(), node->opaqueMaterial()}) {
+                auto* texture_material = static_cast<QSGOpaqueTextureMaterial*>(material);
+                texture_material->setHorizontalWrapMode(QSGTexture::Repeat);
+                texture_material->setVerticalWrapMode(QSGTexture::Repeat);
+            }
+        }
+        node->image->setOwnsTexture(true);
+        node->image->setTexture(texture);
         node->image_cache_key = image_cache_key;
     }
 
+    // Snap the edges to whole device pixels of the window, so 100% stays 1:1 on scaled displays. Items can sit at fractional
+    // device pixel positions there, so rounding in item coordinates is not enough.
     const double zoom = m_zoom_factor;
-    const QPointF top_left = viewport_to_image_point({});
-    const double scale = zoom / m_device_pixel_ratio;
-    node->setFiltering(zoom >= 1.0 ? QSGTexture::Nearest : QSGTexture::Linear);
-    node->setRect(std::round(-top_left.x() * scale), std::round(-top_left.y() * scale), std::round(m_image.width() * scale),
-                  std::round(m_image.height() * scale));
+    const double dpr = m_device_pixel_ratio;
+    const QPointF origin = mapToScene({}) * dpr;
+    const QPointF image_top_left = -viewport_to_image_point({}) * zoom;
+    node->image->setFiltering(zoom >= 1.0 ? QSGTexture::Nearest : QSGTexture::Linear);
+    // At least one pixel, so tiny and thin images don't vanish when zoomed out.
+    node->image->setRect((std::round(origin.x() + image_top_left.x()) - origin.x()) / dpr,
+                         (std::round(origin.y() + image_top_left.y()) - origin.y()) / dpr,
+                         std::max(1.0, std::round(m_image.width() * zoom)) / dpr, std::max(1.0, std::round(m_image.height() * zoom)) / dpr);
+    if (node->image != node) {
+        node->setRect(node->image->rect());
+        // The software renderer can't repeat textures, so stretch one pixel to a plain gray there.
+        const bool software = window()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+        node->setSourceRect({{}, software ? QSizeF(1, 1) : node->rect().size()});
+    }
     return node;
 }
 
@@ -293,7 +228,12 @@ void ImageItem::wheelEvent(QWheelEvent* event) {
     if (delta == 0) {
         return;
     }
-    zoom_at(event->position(), std::pow(1.2, delta / 120.0));
+    const double zoom = std::clamp(m_zoom_factor * std::pow(1.2, delta / 120.0), k_min_zoom_factor, k_max_zoom_factor);
+    const QPointF cursor = event->position() * m_device_pixel_ratio;
+    // Keeps the image point under the cursor in place.
+    if (set_view(zoom, viewport_to_image_point(cursor) - (cursor - viewport_center()) / zoom)) {
+        Q_EMIT user_view_changed();
+    }
 }
 
 void ImageItem::mousePressEvent(QMouseEvent* event) {
@@ -315,8 +255,10 @@ void ImageItem::mouseMoveEvent(QMouseEvent* event) {
 
     const QPointF delta = event->position() - m_last_drag_position;
     m_last_drag_position = event->position();
-    pan_by(delta);
     event->accept();
+    if (set_view(m_zoom_factor, m_image_center - delta * m_device_pixel_ratio / m_zoom_factor)) {
+        Q_EMIT user_view_changed();
+    }
 }
 
 void ImageItem::mouseReleaseEvent(QMouseEvent* event) {
@@ -328,46 +270,39 @@ void ImageItem::mouseReleaseEvent(QMouseEvent* event) {
     QQuickItem::mouseReleaseEvent(event);
 }
 
-void ImageItem::request_decode(quint64 generation, QString source_path, bool apply_color_profile) {
-    QPointer<ImageItem> item_guard(this);
-
-    decode_thread_pool().start([item_guard, generation, source_path = std::move(source_path), apply_color_profile]() {
-        if (item_guard == nullptr) {
+void ImageItem::request_decode() {
+    decode_thread_pool().start([item = QPointer(this), path = m_source_path, apply_color_profile = m_apply_color_profile] {
+        if (item == nullptr) {
             return;
         }
 
         QImage image;
-        QString error_text;
+        QString error;
         try {
-            image = decode_image(source_path, apply_color_profile);
+            image = decode_image(path, apply_color_profile);
         } catch (const std::exception& ex) {
-            error_text = QString::fromUtf8(ex.what());
+            error = QString::fromUtf8(ex.what());
         }
-
-        if (item_guard == nullptr) {
-            return;
-        }
-
-        QMetaObject::invokeMethod(
-            item_guard,
-            [item_guard, generation, source_path, image, error_text]() {
-                if (item_guard == nullptr) {
-                    return;
-                }
-                if (generation != item_guard->m_load_generation || !item_guard->m_input_image.isNull()) {
-                    return;
-                }
-
-                if (image.isNull()) {
-                    qWarning().noquote() << "Failed to decode image" << source_path << ":"
-                                         << (error_text.isEmpty() ? QStringLiteral("empty image") : error_text);
-                    return;
-                }
-
-                item_guard->m_image = image;
-                Q_EMIT item_guard->snapshot_changed();
-                item_guard->update();
-            },
-            Qt::QueuedConnection);
+        const auto finish = [item, image, error] {
+            if (item != nullptr) {
+                item->finish_decode(image, error);
+            }
+        };
+        QMetaObject::invokeMethod(qApp, finish, Qt::QueuedConnection);
     });
+}
+
+void ImageItem::finish_decode(const QImage& image, const QString& error) {
+    if (image.isNull()) {
+        Q_EMIT load_failed(error);
+        return;
+    }
+    m_image = image;
+    if (image.size() != m_pixel_size) {  // The file changed on disk since it was opened.
+        m_pixel_size = image.size();
+        Q_EMIT image_pixel_size_changed();
+        update_viewport_size();
+    }
+    update();
+    Q_EMIT snapshot_changed();
 }

@@ -63,7 +63,8 @@ namespace {
         return lut;
     }
 
-    // Run rmgr::ssim tile jobs on short-lived threads
+    [[nodiscard]] int worker_count() { return std::max(1, QThread::idealThreadCount() / 2); }
+
     rmgr::ssim::int32_t dispatch_ssim_jobs(void*, rmgr::ssim::ThreadFct job, void* const args[], rmgr::ssim::uint32_t thread_count,
                                            rmgr::ssim::uint32_t job_count) noexcept {
         try {
@@ -83,53 +84,59 @@ namespace {
         }
     }
 
-    [[nodiscard]] QImage to_luminance(QImage image, const std::stop_token& token) {
-        if (image.isNull()) {
-            throw std::runtime_error("decoded image is empty");
+    template <typename ProcessRow>
+    void for_each_row(int height, const std::stop_token& token, const ProcessRow& process_row) {
+        const qint64 bands = worker_count();
+        std::vector<std::jthread> threads;
+        threads.reserve(bands);
+        for (qint64 band = 0; band < bands; ++band) {
+            const int first = static_cast<int>(height * band / bands);
+            const int last = static_cast<int>(height * (band + 1) / bands);
+            threads.emplace_back([&process_row, &token, first, last] {
+                for (int y = first; y < last && !token.stop_requested(); ++y) {
+                    process_row(y);
+                }
+            });
         }
+    }
 
-        // RGB32 already has the ARGB32 layout with opaque alpha
-        if (image.format() != QImage::Format_RGB32) {
-            image.convertTo(QImage::Format_ARGB32);
-        }
-        if (image.isNull()) {
-            throw std::runtime_error("could not normalize decoded image pixels");
-        }
-
+    // Transparent pixels count as middle gray, like the checkerboard behind them. The colors are premultiplied by decode_image().
+    [[nodiscard]] QImage to_luminance(const QImage& image, const std::stop_token& token) {
         QImage luminance(image.size(), QImage::Format_Grayscale8);
         if (luminance.isNull()) {
             throw std::runtime_error("could not allocate luminance image");
         }
 
-        for (int y = 0; y < image.height(); ++y) {
-            if (token.stop_requested()) {
-                return {};
-            }
+        uchar* const pixels = luminance.bits();
+        const qsizetype stride = luminance.bytesPerLine();
+        for_each_row(image.height(), token, [&](int y) {
             const auto* source = reinterpret_cast<const QRgb*>(image.constScanLine(y));
-            uchar* destination = luminance.scanLine(y);
+            uchar* destination = pixels + y * stride;
             for (int x = 0; x < image.width(); ++x) {
                 const QRgb pixel = source[x];
                 const int luma =
                     (k_luma_red * qRed(pixel) + k_luma_green * qGreen(pixel) + k_luma_blue * qBlue(pixel) + k_luma_rounding) >> 16;
-                destination[x] = static_cast<uchar>((qAlpha(pixel) * luma + 127) / 255);
+                destination[x] = static_cast<uchar>(luma + (255 - qAlpha(pixel)) / 2);
             }
-        }
+        });
         return luminance;
     }
 
+    // Replaces the SSIM values stored in the image by their colors
     void colorize(QImage& heatmap, const std::stop_token& token) {
         const auto& lut = heatmap_lut();
-        for (int y = 0; y < heatmap.height(); ++y) {
-            if (token.stop_requested()) {
-                return;
-            }
-            uchar* scanline = heatmap.scanLine(y);
-            for (int x = 0; x < heatmap.width(); ++x) {
-                uchar* slot = scanline + static_cast<qsizetype>(x) * static_cast<qsizetype>(sizeof(float));
+        uchar* const pixels = heatmap.bits();
+        const qsizetype stride = heatmap.bytesPerLine();
+        const int width = heatmap.width();
+        std::atomic<bool> finite{true};
+        for_each_row(heatmap.height(), token, [&](int y) {
+            uchar* slot = pixels + y * stride;
+            for (int x = 0; x < width; ++x, slot += sizeof(QRgb)) {
                 float pixel_ssim = 0.0F;
                 std::memcpy(&pixel_ssim, slot, sizeof(pixel_ssim));
                 if (!std::isfinite(pixel_ssim)) {
-                    throw std::runtime_error("SSIM produced a non-finite map value");
+                    finite = false;
+                    return;
                 }
 
                 const double difference = std::sqrt(std::clamp(1.0 - static_cast<double>(pixel_ssim), 0.0, 1.0));
@@ -137,6 +144,9 @@ namespace {
                 const QRgb color = lut[palette_index];
                 std::memcpy(slot, &color, sizeof(color));
             }
+        });
+        if (!finite) {
+            throw std::runtime_error("SSIM produced a non-finite map value");
         }
     }
 
@@ -176,7 +186,7 @@ namespace {
         const rmgr::ssim::ThreadPool thread_pool{
             .dispatch = dispatch_ssim_jobs,
             .context = nullptr,
-            .threadCount = static_cast<rmgr::ssim::uint32_t>(std::max(1, QThread::idealThreadCount() / 2)),
+            .threadCount = static_cast<rmgr::ssim::uint32_t>(worker_count()),
         };
         float score = 0.0F;
         const int result = rmgr::ssim::compute_ssim(&score, params, &thread_pool);
@@ -208,6 +218,7 @@ void ImageComparison::start(QImage first_image, QImage second_image) {
                 result = compare_images(first_image, second_image, token);
             } catch (const std::exception& exception) {
                 qWarning().noquote() << "Heatmap job failed:" << exception.what();
+                result.error = QString::fromUtf8(exception.what());
             }
             QMetaObject::invokeMethod(
                 this,

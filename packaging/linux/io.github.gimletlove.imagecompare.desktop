@@ -8,4 +8,4 @@ Terminal=false
 StartupNotify=true
 Categories=Graphics;Viewer;
 Keywords=image;compare;comparison;diff;visual;visual diff;heatmap;perceptual;difference;
-MimeType=image/png;image/jpeg;image/webp;image/avif;image/jxl;image/heic;image/heif;image/tiff;image/bmp;image/svg;
+MimeType=image/png;image/jpeg;image/webp;image/avif;image/jxl;image/heic;image/heif;image/tiff;image/bmp;image/svg+xml;
